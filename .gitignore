@@ -1,0 +1,5 @@
+#data storage
+*.csv
+
+# macOS noise
+.DS_Store
