@@ -3,3 +3,10 @@
 
 # macOS noise
 .DS_Store
+
+#test files
+test.py
+
+
+#git folder
+.git/

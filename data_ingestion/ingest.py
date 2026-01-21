@@ -1,13 +1,27 @@
 """Simple file ingestion engine.
 Scans a directory, collects file metadata, detects new/modified/deleted files,
-and maintains a CSV-based state log. """
+and maintains a CSV-based state log. 
+The ingestion script is parameterised using CLI arguments via argparse, allowing the same codebase to 
+run across different environments and be scheduled or automated without modification."""
 
 from pathlib import Path
 import csv
 from datetime import datetime
+import argparse
 
-root = Path("Documents/OLUWADARA")
-save_file_log = Path(f"{root}/Data engineering/data_ingestion").joinpath('file-log.csv')
+def parse_args():
+    parser = argparse.ArgumentParser(
+                    prog='Simple file ingestion engine'
+                    )
+    parser.add_argument("--root", required=True, help="Root directory to scan")
+    parser.add_argument("--save", required=True, help="output directory to save data")
+    parser.add_argument("--dry-run", action="store_true", help="run script without writing to file")
+
+    return parser.parse_args()
+
+args = parse_args()
+root = Path(args.root)
+save_file_log = Path(args.save)/"file-log.csv"
 
 def is_empty(path:Path):
     """checks if files are empty"""
@@ -136,7 +150,7 @@ def item_status(old_records:list, metadata:list):
             })
     return metadata
 
-def metadata(root: Path):
+def build_metadata(root: Path):
     """collects all items in root directory not filtered out"""
     all_metadata = []
 
@@ -148,8 +162,11 @@ def metadata(root: Path):
 
     for path in iterator:
         try:
-            if path.is_dir() and "Data engineering" in path.parts:
+            if "Data engineering" in path.parts:
                 continue
+            elif path.name == ".DS_Store":
+                continue
+
         except (PermissionError, OSError) as e:
             print(f"Could not inspect path {path}: {e}")
             continue
@@ -188,58 +205,68 @@ def metadata(root: Path):
 
     return all_metadata
 
+def main():
+    try:
+        metadata = build_metadata(root)
+    except Exception as e:
+        print(f"Unexpected failure building metadata: {e}")
+        raise
 
-# main application
-try:
-    metadata = metadata(root)
-except Exception as e:
-    print(f"Unexpected failure building metadata: {e}")
-    raise
+    if not metadata:
+        print("No metadata collected. Nothing to write.")
+        return
 
-try:
-    current_snapshot = item_status(old_records(save_file_log), metadata)
-except Exception as e:
-    print(f"Unexpected failure computing status: {e}")
-    raise
+    try:
+        old = old_records(save_file_log)
+        current_snapshot = item_status(old, metadata)
+        new_records = is_new_record(current_snapshot, old)
+    except Exception as e:
+        print(f"Unexpected failure computing snapshot/new records: {e}")
+        raise
 
-try:
-    new_records = is_new_record(current_snapshot, old_records(save_file_log))
-except Exception as e:
-    print(f"Unexpected failure computing new/modified records: {e}")
-    raise
+    if args.dry_run:
+        if not save_file_log.exists():
+            rows_to_write = metadata
+            action = "CREATE"
+        else:
+            rows_to_write = new_records
+            action = "APPEND"
 
-# create file log and append items if it doesn't exisit
-try:
-    if not save_file_log.exists():
-        print("File unavailable, creating...")
-        fieldnames = metadata[0].keys()
-        with open(save_file_log, mode="x", newline="") as file:
-            writer = csv.DictWriter(file, fieldnames=fieldnames)
-            writer.writeheader()
-            writer.writerows(metadata)
-            print(f"Appended {len(metadata)} rows")
-    else:
-        with open(save_file_log, newline="") as f:
-            reader = csv.DictReader(f)
-            fieldnames = reader.fieldnames
+        print(f"DRY RUN: {action} -> {save_file_log}")
+        print(f"DRY RUN: would write {len(rows_to_write)} rows")
+        print(rows_to_write[:3])  # optional but very useful
+        return
 
-        with open(save_file_log, mode="a", newline="") as file:
-            writer = csv.DictWriter(file, fieldnames=fieldnames)
-            if new_records:
-                writer.writerows(new_records)
-                print(f"Appended {len(new_records)} rows")
-                print(new_records)
+    # normal write mode
+    try:
+        fieldnames = ["filepath", "file_size", "modified_date", "status", "time"]
 
-except IndexError:
-    print("No metadata collected, so cannot determine headers. Nothing written.")
-except FileExistsError as e:
-    print(f"File already exists when trying to create it: {e}")
-except PermissionError as e:
-    print(f"Permission error writing file log {save_file_log}: {e}")
-    raise
-except OSError as e:
-    print(f"OS error writing file log {save_file_log}: {e}")
-    raise
-except Exception as e:
-    print(f"Unexpected failure while writing file log: {e}")
-    raise
+        if not save_file_log.exists():
+            print("File unavailable, creating...")
+            with open(save_file_log, mode="x", newline="") as file:
+                writer = csv.DictWriter(file, fieldnames=fieldnames)
+                writer.writeheader()
+                writer.writerows(metadata)
+                print(f"Appended {len(metadata)} rows")
+        else:
+            with open(save_file_log, mode="a", newline="") as file:
+                writer = csv.DictWriter(file, fieldnames=fieldnames)
+                if new_records:
+                    writer.writerows(new_records)
+                    print(f"Appended {len(new_records)} rows")
+
+    except FileExistsError as e:
+        print(f"File already exists when trying to create it: {e}")
+    except PermissionError as e:
+        print(f"Permission error writing file log {save_file_log}: {e}")
+        raise
+    except OSError as e:
+        print(f"OS error writing file log {save_file_log}: {e}")
+        raise
+    except Exception as e:
+        print(f"Unexpected failure while writing file log: {e}")
+        raise
+
+if __name__ == "__main__":
+    main()
+
